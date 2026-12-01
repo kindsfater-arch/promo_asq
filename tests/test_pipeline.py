@@ -10,7 +10,16 @@ sys.path.insert(0, str(ROOT / "src"))
 from schema import Bank, Dataset, Promo
 from selection import needs_refresh, parse_ids, too_old
 from validate import clean_bank, has_substance, norm, quote_ok, valid_rate
-from build import pct, plural, ru_date, annotate
+from build import (
+    annotate,
+    calc_profile,
+    get_settlement_details,
+    get_terminal_details,
+    pct,
+    pick_headline,
+    plural,
+    ru_date,
+)
 
 
 class TestSchema(unittest.TestCase):
@@ -115,6 +124,63 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(plural(5, "банк", "банка", "банков"), "банков")
         self.assertEqual(plural(6, "банк", "банка", "банков"), "банков")
         self.assertEqual(plural(21, "банк", "банка", "банков"), "банк")
+
+    def test_settlement_details_dynamic(self):
+        base = dict(id="x", name="X", color="#000", source_url="https://x.ru", checked_at=date.today())
+        self.assertEqual(get_settlement_details(Bank(**base, extras=["Мгновенные зачисления"])), ("Мгновенно", True))
+        self.assertEqual(get_settlement_details(Bank(**base, extras=["Зачисление выручки в течение дня до 4 раз"])), ("До 4 раз в день", True))
+        self.assertEqual(get_settlement_details(Bank(**base, extras=["Зачисление до двух раз в день"])), ("До 2 раз в день", True))
+        self.assertEqual(get_settlement_details(Bank(**base, extras=["Зачисление на следующий день"])), ("На следующий день", False))
+        self.assertEqual(get_settlement_details(Bank(**base, extras=["Поддержка 24/7"])), ("По договору", False))
+
+    def test_terminal_details_dynamic(self):
+        base = dict(id="x", name="X", color="#000", source_url="https://x.ru", checked_at=date.today())
+        b_bspb = Bank(
+            **base,
+            extras=["Бесплатное предоставление терминалов Банка"],
+            notes=["При обороте менее 300 тыс ₽ взимается комиссия 1 тыс ₽ на терминал"],
+        )
+        t_bspb = get_terminal_details(b_bspb)
+        self.assertTrue(t_bspb["is_free"])
+        self.assertEqual(t_bspb["fee"], 1000)
+        self.assertEqual(t_bspb["free_above"], 300000)
+
+        b_delivery_only = Bank(**base, extras=["Бесплатная доставка терминала"])
+        t_deliv = get_terminal_details(b_delivery_only)
+        self.assertFalse(t_deliv["is_free"])
+
+    def test_calc_profile_and_headline(self):
+        today = date(2026, 12, 1)
+        b_tbank = Bank(
+            id="tbank", name="Т-Банк", color="#FFDD2D", source_url="https://t.ru",
+            checked_at=today, base_rate_from=0.99,
+            promos=[
+                Promo(title="Торговый эквайринг 0,99%", rate=0.99, valid_until=date(2026, 12, 16)),
+                Promo(title="Бонус без ставки", rate=None),
+            ],
+            notes=["Базовая ставка для действующих клиентов составляет от 1,2%."],
+        )
+        prof = calc_profile(b_tbank, today)
+        self.assertFalse(prof["is_individual"])
+        self.assertEqual(prof["new_rate"], 0.99)
+        self.assertEqual(prof["existing_rate"], 1.2)
+        self.assertEqual(pick_headline(b_tbank).title, "Торговый эквайринг 0,99%")
+
+        b_gpb = Bank(
+            id="gpb", name="Газпромбанк", color="#0E4C8B", source_url="https://g.ru",
+            checked_at=today, base_rate_from=None, base_rate_note="Индивидуальный тариф",
+        )
+        self.assertTrue(calc_profile(b_gpb, today)["is_individual"])
+
+        b_sber = Bank(
+            id="sber", name="Сбербанк", color="#21A038", source_url="https://s.ru",
+            checked_at=today, base_rate_from=0.3,
+            promos=[
+                Promo(title="Скидка на ФН", rate=None),
+                Promo(title="Эквайринг на выгодных условиях", rate=1.0),
+            ],
+        )
+        self.assertEqual(pick_headline(b_sber).title, "Эквайринг на выгодных условиях")
 
 
 if __name__ == "__main__":

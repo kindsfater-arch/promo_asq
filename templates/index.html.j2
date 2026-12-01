@@ -583,7 +583,7 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
   <div class="meta">
     <span>Актуально на <b>{{ today|ru_date }}</b></span>
     <span>Источники: <b>{{ rows|length }} {{ plural(rows|length, 'официальный сайт', 'официальных сайта', 'официальных сайтов') }}</b></span>
-    <span>Обновлено <b class="mono">{{ published_at.strftime('%d.%m.%Y %H:%M') }}</b></span>
+    <span>Обновлено <b class="mono">{{ published_at.strftime('%d.%m.%Y %H:%M') }} МСК</b></span>
   </div>
 </header>
 
@@ -693,8 +693,8 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
              data-name="{{ b.name|lower }}"
              data-rate="{{ b.best_rate if b.best_rate is not none else 99 }}"
              data-promos="{{ r.active|length }}"
-             data-free-terminal="{{ '1' if '0 ₽' in r.terminal_info or 'бесплатн' in r.terminal_info|lower else '0' }}"
-             data-fast-payout="{{ '1' if 'день в день' in r.settlement_speed|lower or 'до 5 раз' in r.settlement_speed|lower else '0' }}"
+             data-free-terminal="{{ '1' if r.has_free_terminal else '0' }}"
+             data-fast-payout="{{ '1' if r.is_fast_payout else '0' }}"
              style="--bar: {{ b.color }}">
       <h3>{{ b.name }}</h3>
       <a class="url" href="{{ b.source_url }}" target="_blank" rel="noopener">{{ b.source_url }}</a>
@@ -884,7 +884,7 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
     {% endfor %}
   </div>
   <div class="colophon">
-    Сгенерировано {{ published_at.strftime('%d.%m.%Y в %H:%M') }} · данные банков от {{ generated_at.strftime('%d.%m.%Y') }}
+    Сгенерировано {{ published_at.strftime('%d.%m.%Y в %H:%M') }} МСК · данные банков от {{ generated_at.strftime('%d.%m.%Y') }}
   </div>
 </footer>
 
@@ -935,86 +935,64 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
     return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' ₽';
   }
 
+  function esc(str) {
+    return String(str || '').replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
   function calcBankCost(bank, turnover, isNew, termNeeded) {
-    var feeRate = bank.base_rate_from;
-    var promoNote = '';
+    var cfg = bank.calc || {};
+    var isIndividual = Boolean(cfg.is_individual) || (cfg.new_rate === null && cfg.existing_rate === null);
     var terminalCost = 0;
 
-    // Специфические банковские тарифные модели
-    if (bank.id === 'tbank') {
-      if (isNew) {
-        // Т-Банк: 0% на первый месяц на оборот до 300 000 руб, далее от 1.2%
-        if (turnover <= 300000) {
-          feeRate = 0.0;
-          promoNote = 'Акция 0% на первый месяц до 300 тыс. ₽';
-        } else {
-          var promoPortion = 300000 * 0.0;
-          var restPortion = (turnover - 300000) * 0.012;
-          var fee = promoPortion + restPortion;
-          feeRate = (fee / turnover) * 100;
-          promoNote = '0% на первые 300 тыс. ₽, далее 1,2%';
-        }
-      } else {
-        feeRate = bank.base_rate_from || 1.2;
-      }
-      terminalCost = 0; // В Т-Банке аренда 0 ₽
-    } else if (bank.id === 'sber') {
-      if (isNew) {
-        // Сбер: 1% первые 3 мес на оборот до 300 000 руб
-        if (turnover <= 300000) {
-          feeRate = 1.0;
-          promoNote = 'Промо-ставка 1% на первые 3 месяца';
-        } else {
-          var feeSber = (300000 * 0.01) + ((turnover - 300000) * 0.015);
-          feeRate = (feeSber / turnover) * 100;
-          promoNote = '1% на первые 300 тыс. ₽, далее базовая';
-        }
-        terminalCost = 0;
-      } else {
-        feeRate = bank.base_rate_from || 1.5;
-        terminalCost = 0;
-      }
-    } else if (bank.id === 'alfa') {
-      if (isNew) {
-        feeRate = 1.0;
-        promoNote = 'Ставка 1% на первые 3 месяца';
-      } else {
-        feeRate = 1.4; // Базовая шкала Альфы от оборота
-      }
-      terminalCost = 0; // Бесплатная аренда
-    } else if (bank.id === 'bspb') {
-      feeRate = bank.base_rate_from || 0.9;
-      // В БСПБ: при обороте < 300 000 руб на терминале плата 1000 руб
-      if (termNeeded && turnover < 300000) {
-        terminalCost = 1000;
-        promoNote = 'Плата 1000 ₽ за терминал при обороте < 300 тыс. ₽';
-      } else {
-        terminalCost = 0;
-      }
-    } else if (bank.id === 'vtb') {
-      feeRate = bank.base_rate_from || 1.3;
-      terminalCost = 0;
-      promoNote = 'Тариф от 1,3% (для фастфуда/авиабилетов)';
-    } else if (bank.id === 'gpb') {
-      // ГПБ: индивидуальный расчет (рыночный бенчмарк ~1.3%)
-      feeRate = 1.3;
-      terminalCost = 0;
-      promoNote = 'Индивидуальный расчет по обороту';
-    } else {
-      feeRate = bank.base_rate_from || 1.5;
-      terminalCost = 0;
+    if (termNeeded && cfg.terminal_fee && (!cfg.terminal_free_above || turnover < cfg.terminal_free_above)) {
+      terminalCost = cfg.terminal_fee;
     }
 
-    var feeAmount = (turnover * (feeRate / 100));
-    var totalCost = feeAmount + terminalCost;
+    var notes = [];
+    if (cfg.terminal_note) {
+      notes.push(cfg.terminal_note);
+    }
+
+    if (isIndividual) {
+      if (bank.base_rate_note) notes.unshift(bank.base_rate_note);
+      return {
+        bank: bank,
+        isIndividual: true,
+        feeRate: null,
+        feeAmount: null,
+        terminalCost: terminalCost,
+        totalCost: null,
+        note: notes.join(' · ')
+      };
+    }
+
+    var rate = isNew ? cfg.new_rate : cfg.existing_rate;
+    if (rate === null || rate === undefined) {
+      rate = cfg.existing_rate !== null && cfg.existing_rate !== undefined ? cfg.existing_rate : bank.best_rate;
+    }
+
+    var feeAmount = 0;
+    var effectiveRate = rate;
+    if (isNew && cfg.promo_limit && cfg.overflow_rate && turnover > cfg.promo_limit) {
+      feeAmount = (cfg.promo_limit * (rate / 100)) + ((turnover - cfg.promo_limit) * (cfg.overflow_rate / 100));
+      effectiveRate = (feeAmount / turnover) * 100;
+    } else {
+      feeAmount = turnover * (rate / 100);
+    }
+
+    var rateNote = isNew ? cfg.new_note : cfg.existing_note;
+    if (rateNote) notes.unshift(rateNote);
 
     return {
       bank: bank,
-      feeRate: feeRate,
+      isIndividual: false,
+      feeRate: effectiveRate,
       feeAmount: feeAmount,
       terminalCost: terminalCost,
-      totalCost: totalCost,
-      promoNote: promoNote
+      totalCost: feeAmount + terminalCost,
+      note: notes.join(' · ')
     };
   }
 
@@ -1030,19 +1008,38 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
       return calcBankCost(b, turnover, isNew, termNeeded);
     });
 
-    // Сортировка по возрастанию итоговых затрат
+    // Сортировка: банки с числовой ставкой по возрастанию затрат, индивидуальные — в конце.
     calculated.sort(function (a, b) {
+      if (a.isIndividual !== b.isIndividual) return a.isIndividual ? 1 : -1;
+      if (a.isIndividual) return a.bank.name.localeCompare(b.bank.name);
       return a.totalCost - b.totalCost;
     });
 
-    var maxCost = calculated[calculated.length - 1].totalCost;
+    var priced = calculated.filter(function (r) { return !r.isIndividual; });
+    var maxCost = priced.length ? priced[priced.length - 1].totalCost : 0;
 
     resultsContainer.innerHTML = '';
     calculated.forEach(function (res, idx) {
       var card = document.createElement('div');
-      var isWin = idx === 0;
+      var isWin = !res.isIndividual && idx === 0;
       card.className = 'calc-result-card' + (isWin ? ' is-winner' : '');
       card.style.setProperty('--bar-vis', res.bank.color || '#333');
+
+      if (res.isIndividual) {
+        card.innerHTML =
+          '<div class="calc-rank">По запросу</div>' +
+          '<div class="calc-card-name">' + esc(res.bank.name) + '</div>' +
+          '<div class="calc-total-box">' +
+            '<span class="calc-total-sum" style="font-size:1.35rem;">Индивидуально</span>' +
+          '</div>' +
+          '<div class="calc-breakdown">' +
+            '<div class="calc-breakdown-row"><span>Комиссия:</span><b>от оборота и чека</b></div>' +
+            '<div class="calc-breakdown-row"><span>Терминал:</span><b>' + esc(res.bank.terminal_info || 'по тарифу') + '</b></div>' +
+          '</div>' +
+          (res.note ? '<div class="calc-note">' + esc(res.note) + '</div>' : '');
+        resultsContainer.appendChild(card);
+        return;
+      }
 
       var savings = maxCost - res.totalCost;
       var savingsHtml = (savings > 100 && !isWin)
@@ -1051,17 +1048,17 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
 
       card.innerHTML =
         '<div class="calc-rank ' + (isWin ? 'win-badge' : '') + '">#' + (idx + 1) + ' в рейтинге выгоды</div>' +
-        '<div class="calc-card-name">' + res.bank.name + '</div>' +
+        '<div class="calc-card-name">' + esc(res.bank.name) + '</div>' +
         '<div class="calc-total-box">' +
           '<span class="calc-total-sum ' + (isWin ? 'win-sum' : '') + '">' + fmtRub(res.totalCost) + '</span>' +
           '<span class="calc-total-period">/ мес</span>' +
         '</div>' +
         '<div class="calc-breakdown">' +
-          '<div class="calc-breakdown-row"><span>Комиссия (~' + res.feeRate.toFixed(2).replace('.', ',') + '%):</span><b>' + fmtRub(res.feeAmount) + '</b></div>' +
+          '<div class="calc-breakdown-row"><span>Комиссия (от ' + res.feeRate.toFixed(2).replace('.', ',') + '%):</span><b>' + fmtRub(res.feeAmount) + '</b></div>' +
           '<div class="calc-breakdown-row"><span>Терминал:</span><b>' + (res.terminalCost ? fmtRub(res.terminalCost) : '0 ₽') + '</b></div>' +
         '</div>' +
         savingsHtml +
-        (res.promoNote ? '<div class="calc-note">Условие: ' + res.promoNote + '</div>' : '');
+        (res.note ? '<div class="calc-note">' + esc(res.note) + '</div>' : '');
 
       resultsContainer.appendChild(card);
     });
@@ -1188,8 +1185,9 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
         ''
       ];
       banksData.forEach(function (b) {
-        var promoPart = (b.promos && b.promos.length) ? (' (акция: ' + b.promos[0].title + ')') : '';
-        var rateStr = (b.base_rate_from !== null) ? (b.base_rate_from + '%') : 'индивидуально';
+        var promoPart = b.headline_title ? (' (акция: ' + b.headline_title + ')') : '';
+        var rate = (b.best_rate !== null && b.best_rate !== undefined) ? b.best_rate : b.base_rate_from;
+        var rateStr = (rate !== null && rate !== undefined) ? (String(rate).replace('.', ',') + '%') : 'индивидуально';
         lines.push('• ' + b.name + ': ставка от ' + rateStr + promoPart);
       });
       lines.push('');
@@ -1208,20 +1206,19 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
   if (btnCsv) {
     btnCsv.addEventListener('click', function () {
       var rows = [
-        ['Банк', 'Лучшая ставка (%)', 'Базовая ставка (%)', 'Действующих акций', 'Срок акции', 'Ссылка']
+        ['Банк', 'Лучшая ставка (%)', 'Базовая ставка (%)', 'Терминал', 'Зачисление', 'Действующих акций', 'Срок акции', 'Ссылка']
       ];
       banksData.forEach(function (b) {
-        var best = (b.base_rate_from !== null) ? b.base_rate_from : '';
-        var deadline = '';
-        if (b.promos && b.promos.length && b.promos[0].valid_until) {
-          deadline = b.promos[0].valid_until;
-        }
+        var best = (b.best_rate !== null && b.best_rate !== undefined) ? b.best_rate : '';
+        var base = (b.base_rate_from !== null && b.base_rate_from !== undefined) ? b.base_rate_from : '';
         rows.push([
           '"' + b.name + '"',
           best,
-          b.base_rate_from || '',
-          (b.promos ? b.promos.length : 0),
-          deadline,
+          base,
+          '"' + (b.terminal_info || '') + '"',
+          '"' + (b.settlement_speed || '') + '"',
+          (b.active_promos_count !== undefined ? b.active_promos_count : (b.promos ? b.promos.length : 0)),
+          b.headline_deadline || '',
           b.source_url
         ]);
       });
@@ -1246,19 +1243,39 @@ footer { border-top: 3px double var(--rule); padding: 2.5rem 0 3.5rem; }
     headers.forEach(function (th) {
       th.addEventListener('click', function () {
         var colIndex = Array.prototype.indexOf.call(th.parentNode.children, th);
+        var key = th.getAttribute('data-sort-key');
         var tbody = table.querySelector('tbody');
         var trs = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
         sortDir = -sortDir;
 
+        function extractNum(cellText) {
+          var clean = cellText.replace(',', '.');
+          var m = clean.match(/-?\d+(?:\.\d+)?/);
+          return m ? parseFloat(m[0]) : NaN;
+        }
+
         trs.sort(function (a, b) {
           var aText = (a.children[colIndex].textContent || '').trim();
           var bText = (b.children[colIndex].textContent || '').trim();
-          var aNum = parseFloat(aText.replace(',', '.'));
-          var bNum = parseFloat(bText.replace(',', '.'));
-          if (!isNaN(aNum) && !isNaN(bNum)) {
+          if (key === 'best' || key === 'base') {
+            var aNum = extractNum(aText);
+            var bNum = extractNum(bText);
+            if (isNaN(aNum) && isNaN(bNum)) return 0;
+            if (isNaN(aNum)) return 1;
+            if (isNaN(bNum)) return -1;
             return (aNum - bNum) * sortDir;
           }
-          return aText.localeCompare(bText) * sortDir;
+          if (key === 'deadline') {
+            var aDate = aText.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+            var bDate = bText.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+            if (!aDate && !bDate) return 0;
+            if (!aDate) return 1;
+            if (!bDate) return -1;
+            var aIso = aDate[3] + aDate[2] + aDate[1];
+            var bIso = bDate[3] + bDate[2] + bDate[1];
+            return aIso.localeCompare(bIso) * sortDir;
+          }
+          return aText.localeCompare(bText, 'ru') * sortDir;
         });
 
         trs.forEach(function (tr) { tbody.appendChild(tr); });
